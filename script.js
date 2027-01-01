@@ -1,120 +1,83 @@
 
-import {
-  initializeApp
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { auth, db } from "./firebase.js";
 
 import {
-  getFirestore,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+
+import {
   collection,
   addDoc,
-  getDocs,
-  query,
-  where,
-  orderBy,
-  limit,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
-import { firebaseConfig } from "./firebase.js";
-
 const $ = (selector) => document.querySelector(selector);
 
-const screens = [
-  "intro", "about", "cake", "quiz",
-  "letter", "notes", "end"
-];
+const screens = ["intro", "about", "cake", "quiz", "letter", "end"];
 
 let currentScreen = "intro";
-let app = null;
-let db = null;
-let toastTimer;
+let currentQuestion = 0;
+let score = 0;
+let selectedAnswer = null;
+let musicOn = false;
+let audioContext = null;
+let melodyTimer = null;
 
-function showToast(message) {
-  const toast = $("#toast");
-  toast.textContent = message;
-  toast.hidden = false;
+/* =========================
+   SCREEN NAVIGATION
+========================= */
 
-  clearTimeout(toastTimer);
-
-  toastTimer = setTimeout(() => {
-    toast.hidden = true;
-  }, 3600);
-}
-
-function confetti() {
-  const bits = ["💗", "🎀", "✨", "🌸", "🧁", "♡", "🦢"];
-
-  for (let i = 0; i < 30; i++) {
-    const el = document.createElement("span");
-
-    el.className = "spark";
-    el.textContent = bits[Math.floor(Math.random() * bits.length)];
-
-    Object.assign(el.style, {
-      position: "fixed",
-      left: Math.random() * 100 + "vw",
-      top: (55 + Math.random() * 35) + "vh",
-      zIndex: 40,
-      pointerEvents: "none",
-      fontSize: "1.35rem",
-      transition: "transform 1.7s ease, opacity 1.7s"
-    });
-
-    document.body.append(el);
-
-    requestAnimationFrame(() => {
-      el.style.transform =
-        `translateY(-${120 + Math.random() * 130}px) rotate(${Math.random() * 100 - 50}deg)`;
-
-      el.style.opacity = "0";
-    });
-
-    setTimeout(() => el.remove(), 1800);
-  }
-}
-
-// Navigation
 function goTo(name) {
+  const target = $("#screen-" + name);
+  if (!target) return;
+
   document.querySelectorAll(".screen").forEach(screen => {
     screen.classList.remove("active");
   });
 
-  const target = $("#screen-" + name);
-
-  if (!target) return;
-
   target.classList.add("active");
   currentScreen = name;
 
-  $("#topbar").hidden = name === "intro";
+  const index = screens.indexOf(name);
 
-  if (name !== "intro") {
-    const idx = screens.indexOf(name);
-    $("#pageIndicator").textContent =
-      `${String(idx + 1).padStart(2, "0")} / 07`;
+  $("#pageCount").textContent =
+    `${String(index + 1).padStart(2, "0")} / 06`;
+
+  $("#prevBtn").disabled = index <= 0;
+  $("#nextBtn").disabled = index >= screens.length - 1;
+
+  $("#topbar").classList.toggle("visible", name !== "intro");
+  $("#navigation").classList.toggle(
+    "visible",
+    name !== "intro"
+  );
+
+  if (name === "quiz") {
+    renderQuestion();
   }
-
-  window.scrollTo({
-    top: 0,
-    behavior: "instant"
-  });
 }
 
 function nextScreen() {
-  const idx = screens.indexOf(currentScreen);
+  const index = screens.indexOf(currentScreen);
 
-  if (idx >= 0 && idx < screens.length - 1) {
-    goTo(screens[idx + 1]);
+  if (index >= 0 && index < screens.length - 1) {
+    goTo(screens[index + 1]);
   }
 }
 
 function prevScreen() {
-  const idx = screens.indexOf(currentScreen);
+  const index = screens.indexOf(currentScreen);
 
-  if (idx > 0) {
-    goTo(screens[idx - 1]);
+  if (index > 0) {
+    goTo(screens[index - 1]);
   }
 }
+
+$("#nextBtn").addEventListener("click", nextScreen);
+$("#prevBtn").addEventListener("click", prevScreen);
 
 document.querySelectorAll("[data-next]").forEach(button => {
   button.addEventListener("click", nextScreen);
@@ -124,555 +87,476 @@ document.querySelectorAll("[data-prev]").forEach(button => {
   button.addEventListener("click", prevScreen);
 });
 
-// Intro
-$("#openGift").addEventListener("click", () => {
-  $("#gift").classList.add("gift-opening");
+/* =========================
+   GIFT + SPARKLES
+========================= */
 
-  confetti();
+function createSparkles(amount = 25) {
+  const symbols = ["✨", "💗", "🌸", "⭐", "🎀"];
 
-  setTimeout(() => goTo("about"), 650);
-});
+  for (let i = 0; i < amount; i++) {
+    const sparkle = document.createElement("span");
 
-$("#restart").addEventListener("click", () => {
-  goTo("intro");
-});
+    sparkle.className = "sparkle";
+    sparkle.textContent =
+      symbols[Math.floor(Math.random() * symbols.length)];
 
-// Birthday cake
-$("#blow").addEventListener("click", () => {
-  $("#flames").hidden = true;
-  $("#wishResult").hidden = false;
+    sparkle.style.left = Math.random() * 100 + "vw";
+    sparkle.style.top = (45 + Math.random() * 40) + "vh";
+    sparkle.style.fontSize = (12 + Math.random() * 20) + "px";
 
-  $("#blow").disabled = true;
-  $("#blow").textContent = "WISH SENT ♡";
+    document.body.appendChild(sparkle);
 
-  confetti();
-});
-
-// Firebase
-function firebaseReady() {
-  return (
-    firebaseConfig.apiKey &&
-    !firebaseConfig.apiKey.includes("PASTE_") &&
-    firebaseConfig.projectId &&
-    !firebaseConfig.projectId.includes("PASTE_") &&
-    firebaseConfig.appId &&
-    !firebaseConfig.appId.includes("PASTE_")
-  );
-}
-
-function initFirebase() {
-  if (!firebaseReady()) return false;
-
-  if (!app) {
-    app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    setTimeout(() => sparkle.remove(), 1600);
   }
-
-  return true;
 }
 
-// QUIZ
-const quiz = [
-  ["Màu sắc yêu thích của Nhiii là gì?",
-    ["Màu xanh dương", "Màu hằm", "Màu đỏ", "Màu trắng"], [1]],
+function openGift() {
+  if ($("#openGift").disabled) return;
 
-  ["Món ăn yêu thích của Nhiii là gì?",
-    ["Matcha", "Chocomint", "Dâu tây", "Chocolate"], [1]],
+  $("#gift").classList.add("opened");
+  createSparkles(35);
 
-  ["Sở thích của Nhiii là gì?",
-    ["Vẽ tranh", "Chụp ảnh", "Làm bánh", "Chơi game"], [2]],
+  $("#openGift").disabled = true;
 
-  ['Ai là "vợ" Nhiii?',
-    ["Jeong Woojin", "You", "Một con mều", "Bí mật quốc gia"], [0, 1]],
+  setTimeout(() => {
+    goTo("about");
+    $("#openGift").disabled = false;
+  }, 650);
+}
 
-  ["Năm nay Nhiii bước sang tuổi bao nhiêu?",
-    ["14", "15", "16", "17"], [2]],
+$("#openGift").addEventListener("click", openGift);
+$("#gift").addEventListener("click", openGift);
 
-  ["Website sinh nhật của Nhiii mang phong cách nào?",
-    ["Cool ngầu màu đen", "Hồng pastel công chúa", "Vintage nâu be", "Tối giản trắng đen"], [1]],
+/* =========================
+   CAKE
+========================= */
 
-  ["Nhiii thuộc team nào?",
-    ["Chỉ thích mèo 🐱", "Chỉ thích chó 🐶", "Thích cả hai", "Không thích thú cưng"], [2]],
+$("#blowCandles").addEventListener("click", () => {
+  $(".cake-wrap").classList.add("blown");
 
-  ["Điều gì dễ khiến Nhiii vui nhất?",
-    ["Được tặng quà", "Được khen đáng yêu", "Được ăn món mình thích", "Được mọi người quan tâm"], [3]],
+  $("#wishMessage").textContent =
+    "Điều ước đã được gửi đến vũ trụ rồi! 💗";
 
-  ["Biệt danh đặc biệt được chọn để xuất hiện trên website là gì?",
-    ["🎀", "🎂", "🧸", "👑"], [1]],
+  createSparkles(20);
+});
 
-  ["Muốn trở thành fan cứng của Nhiii thì mọi người cần làm gì?",
-    ["Chúc mừng sinh nhật Nhiii", "Gửi lời nhắn đáng yêu", "Quan tâm đến Nhiii", "Tất cả những điều trên"], [3]],
+/* =========================
+   QUIZ
+========================= */
 
-  ["Nhiii thường có kiểu tính cách nào?",
-    ["Hướng ngoại", "Hướng nội", "Lúc hướng nội lúc hướng ngoại", "Một con ngừi khó đoán"], [1]],
-
-  ["Nếu có một ngày rảnh hoàn toàn, Nhiii sẽ chọn gì?",
-    ["Làm bánh cả ngày", "Xem phim và ăn vặt", "Đi chơi với bạn", "Nằm chill ở nhà"], [2]],
-
-  ["Nhiii thích kiểu quà sinh nhật nào?",
-    ["Thư viết tay", "Thú bông", "Đồ handmade", "Bất ngờ gì cũng thích"], [3]],
-
-  ["Một điều mọi người nghĩ Nhiii không thể thiếu mỗi ngày là gì?",
-    ["Điện thoại", "Âm nhạc", "Đồ ăn ngon", "Giấc ngủ"], [2]],
-
-  ["Nếu được đi du lịch, mọi người nghĩ Nhiii muốn đi đâu?",
-    ["Hàn Quốc", "Nhật Bản", "Trung Quốc", "Đi đâu cũng được miễn vui"], [3]]
+const questions = [
+  {
+    question: "Câu 1. Màu sắc yêu thích là gì?",
+    answers: ["A. Hồng", "B. Xanh", "C. Tím", "D. Trắng"],
+    correct: 0
+  },
+  {
+    question: "Câu 2. Bạn thích điều gì nhất?",
+    answers: ["A. Ngủ", "B. Đi chơi", "C. Nghe nhạc", "D. Tất cả"],
+    correct: 3
+  },
+  {
+    question: "Câu 3. Một ngày hoàn hảo sẽ như thế nào?",
+    answers: ["A. Ở nhà", "B. Đi chơi", "C. Ăn ngon", "D. Tuỳ tâm trạng"],
+    correct: 3
+  },
+  {
+    question: "Câu 4. Bạn thích những điều nào?",
+    answers: ["A. Quà tặng", "B. Lời chúc", "C. Cả A và B", "D. Không cần gì"],
+    correct: 2
+  },
+  {
+    question: "Câu 5. Bạn thích mùa nào?",
+    answers: ["A. Xuân", "B. Hạ", "C. Thu", "D. Đông"],
+    correct: 2
+  },
+  {
+    question: "Câu 6. Bạn thích món quà nào?",
+    answers: ["A. Gấu bông", "B. Hoa", "C. Đồ handmade", "D. Bất ngờ nào cũng thích"],
+    correct: 3
+  },
+  {
+    question: "Câu 7. Bạn thích đi đâu?",
+    answers: ["A. Biển", "B. Núi", "C. Thành phố", "D. Ở nhà"],
+    correct: 0
+  },
+  {
+    question: "Câu 8. Bạn thích kiểu nhạc nào?",
+    answers: ["A. Pop", "B. Ballad", "C. R&B", "D. Tất cả"],
+    correct: 3
+  },
+  {
+    question: "Câu 9. Tuổi mới bạn mong điều gì nhất?",
+    answers: ["A. Nhiều tiền", "B. Hạnh phúc", "C. Nhiều quà", "D. Đi du lịch"],
+    correct: 1
+  },
+  {
+    question: "Câu 10. Bạn thích buổi nào trong ngày?",
+    answers: ["A. Sáng", "B. Trưa", "C. Chiều", "D. Tối"],
+    correct: 3
+  },
+  {
+    question: "Câu 11. Bạn thích đồ uống nào?",
+    answers: ["A. Trà sữa", "B. Nước ép", "C. Soda", "D. Cà phê"],
+    correct: 0
+  },
+  {
+    question: "Câu 12. Bạn thích phong cách nào?",
+    answers: ["A. Kawaii", "B. Công chúa", "C. Năng động", "D. Tuỳ hôm"],
+    correct: 1
+  },
+  {
+    question: "Câu 13. Bạn thích con vật nào?",
+    answers: ["A. Mèo", "B. Chó", "C. Thỏ", "D. Tất cả"],
+    correct: 0
+  },
+  {
+    question: "Câu 14. Điều gì khiến bạn vui?",
+    answers: ["A. Được quan tâm", "B. Được tặng quà", "C. Gặp bạn bè", "D. Tất cả"],
+    correct: 3
+  },
+  {
+    question: "Câu 15. Lời chúc dành cho tuổi 16 là gì?",
+    answers: ["A. Luôn vui vẻ", "B. Luôn may mắn", "C. Luôn được yêu thương", "D. Tất cả"],
+    correct: 3
+  }
 ];
 
-let qIndex = 0;
-let score = 0;
-let answered = false;
-let scoreSaved = false;
-
 function renderQuestion() {
-  answered = false;
+  const item = questions[currentQuestion];
 
-  const q = quiz[qIndex];
+  if (!item) return;
 
-  $("#qCount").textContent =
-    `Câu ${qIndex + 1} / ${quiz.length}`;
+  selectedAnswer = null;
 
-  $("#quizBar").style.width =
-    `${qIndex / quiz.length * 100}%`;
+  $("#quizNumber").textContent =
+    `Question ${currentQuestion + 1} / ${questions.length}`;
 
-  $("#questionText").textContent = q[0];
+  $("#quizProgress").style.width =
+    `${(currentQuestion / questions.length) * 100}%`;
 
-  $("#answers").innerHTML = "";
-  $("#feedback").textContent = "";
+  $("#questionText").textContent = item.question;
+  $("#quizFeedback").textContent = "";
+  $("#quizResult").textContent = "";
 
-  $("#nextQuestion").hidden = true;
+  $("#nextQuestion").disabled = true;
+  $("#nextQuestion").style.display = "inline-block";
 
-  q[1].forEach((answer, i) => {
+  $("#nextQuestion").textContent =
+    currentQuestion === questions.length - 1
+      ? "See my result ♡"
+      : "Next question →";
+
+  $("#answerList").innerHTML = "";
+
+  item.answers.forEach((answer, index) => {
     const button = document.createElement("button");
 
     button.type = "button";
-    button.textContent = `${"ABCD"[i]}. ${answer}`;
+    button.className = "answer-option";
+    button.textContent = answer;
 
     button.addEventListener("click", () => {
-      if (answered) return;
+      if (selectedAnswer !== null) return;
 
-      answered = true;
+      selectedAnswer = index;
 
-      const correct = q[2].includes(i);
-
-      if (correct) score++;
-
-      $("#feedback").textContent = correct
-        ? "YAYYY, chính xác rồiii!! 💗"
-        : "Hihi, tiếc xíu nhaaa 😼";
-
-      [...$("#answers").children].forEach((el, j) => {
-        if (q[2].includes(j)) {
-          el.classList.add("correct");
-        } else if (j === i) {
-          el.classList.add("wrong");
-        }
-
-        el.disabled = true;
+      document.querySelectorAll(".answer-option").forEach(option => {
+        option.disabled = true;
       });
 
-      $("#nextQuestion").hidden = false;
+      button.classList.add("selected");
+
+      if (index === item.correct) {
+        score++;
+        $("#quizFeedback").textContent =
+          "Chính xác! Giỏi quá ♡";
+      } else {
+        $("#quizFeedback").textContent =
+          "Đã ghi nhận đáp án của bạn!";
+      }
+
+      $("#nextQuestion").disabled = false;
     });
 
-    $("#answers").append(button);
+    $("#answerList").appendChild(button);
   });
-}
-
-function finishQuiz() {
-  $("#questionText").textContent = "";
-  $("#answers").innerHTML = "";
-
-  $("#feedback").textContent = "";
-  $("#nextQuestion").hidden = true;
-
-  $("#quizBar").style.width = "100%";
-  $("#qCount").textContent = "FINISHED ♡";
-
-  let message;
-
-  if (score <= 3) {
-    message = "Hmmm, có vẻ mọi người cần tìm hiểu Nhiii thêm ồiii =)))";
-  } else if (score <= 6) {
-    message = "Cũng biết kha khá về tuii đấy nháaa 😼";
-  } else if (score <= 9) {
-    message = "Ủa alo, sao hiểu tui dữ vậyyy 🙀";
-  } else if (score <= 14) {
-    message = "CHÍNH THỨC LÀ FAN CỨNG CỦA NHIII! Xin tặng bạn một chiếc vương miện công chúaaa 👑";
-  } else {
-    message = "Bộ thíc tui hay gì mò hỉu tui hơn cả tui nữa daa😽";
-  }
-
-  scoreSaved = false;
-
-  const result = $("#scoreResult");
-
-  result.hidden = false;
-  result.innerHTML = `
-    <h2>Bạn được ${score}/15 điểm 💗</h2>
-    <p>${message}</p>
-
-    <div class="score-submit">
-      <h3>🏆 LƯU ĐIỂM CỦA BẠN</h3>
-      <p class="tiny">Nhập biệt danh để xuất hiện trên bảng xếp hạng nhaaa!</p>
-
-      <form id="scoreForm">
-        <input
-          id="playerName"
-          maxlength="25"
-          required
-          placeholder="Biệt danh của bạn..."
-        >
-
-        <button class="primary full" type="submit">
-          SAVE MY SCORE ♡
-        </button>
-      </form>
-
-      <p id="scoreStatus" class="tiny"></p>
-    </div>
-
-    <button class="soft" id="playAgain" type="button">
-      CHƠI LẠI ♡
-    </button>
-  `;
-
-  $("#scoreForm").addEventListener("submit", saveScore);
-
-  $("#playAgain").addEventListener("click", () => {
-    qIndex = 0;
-    score = 0;
-    scoreSaved = false;
-
-    result.hidden = true;
-
-    renderQuestion();
-  });
-
-  loadLeaderboard();
-}
-
-// Save quiz score
-async function saveScore(e) {
-  e.preventDefault();
-
-  if (scoreSaved) return;
-
-  if (!initFirebase()) {
-    $("#scoreStatus").textContent =
-      "Nhiii chưa kết nối Firebase. Chưa thể lưu điểm nha 💗";
-    return;
-  }
-
-  const nickname = $("#playerName").value.trim();
-
-  if (!nickname) return;
-
-  const button = $("#scoreForm button");
-
-  button.disabled = true;
-  button.textContent = "SAVING...";
-
-  try {
-    await addDoc(collection(db, "scores"), {
-      nickname,
-      score,
-      createdAt: serverTimestamp()
-    });
-
-    scoreSaved = true;
-
-    $("#scoreStatus").textContent =
-      "YAYYY! Điểm của bạn đã được lưu thành công 🏆";
-
-    button.textContent = "SAVED ♡";
-
-    confetti();
-
-    await loadLeaderboard();
-
-  } catch (err) {
-    console.error(err);
-
-    $("#scoreStatus").textContent =
-      "Chưa lưu được điểm. Kiểm tra Firestore Rules nha 💗";
-
-    button.disabled = false;
-    button.textContent = "SAVE MY SCORE ♡";
-  }
 }
 
 $("#nextQuestion").addEventListener("click", () => {
-  qIndex++;
+  if (selectedAnswer === null) return;
 
-  if (qIndex < quiz.length) {
-    renderQuestion();
-  } else {
-    finishQuiz();
+  currentQuestion++;
+
+  if (currentQuestion >= questions.length) {
+    $("#questionText").textContent = "Quiz completed! 🎀";
+    $("#answerList").innerHTML = "";
+
+    $("#quizNumber").textContent = "Your result";
+    $("#quizProgress").style.width = "100%";
+    $("#quizFeedback").textContent = "";
+
+    $("#nextQuestion").style.display = "none";
+
+    $("#quizResult").textContent =
+      `Bạn đã trả lời đúng ${score}/${questions.length} câu. Cảm ơn bạn đã chơi nhé! 💗`;
+
+    return;
   }
+
+  renderQuestion();
 });
 
-// LEADERBOARD
-async function loadLeaderboard() {
-  const host = $("#leaderboard");
+/* =========================
+   FIREBASE AUTHENTICATION
+========================= */
 
-  if (!initFirebase()) {
-    host.innerHTML =
-      "<p class='tiny'>Bảng xếp hạng sẽ xuất hiện sau khi kết nối Firebase nha 💗</p>";
-    return;
-  }
+function friendlyError(error) {
+  const messages = {
+    "auth/email-already-in-use": "Email này đã được đăng ký rồi.",
+    "auth/invalid-email": "Email không hợp lệ.",
+    "auth/weak-password": "Mật khẩu cần có ít nhất 6 ký tự.",
+    "auth/invalid-credential": "Email hoặc mật khẩu chưa chính xác.",
+    "auth/user-not-found": "Không tìm thấy tài khoản này.",
+    "auth/wrong-password": "Email hoặc mật khẩu chưa chính xác.",
+    "auth/too-many-requests": "Bạn thử lại sau một chút nhé.",
+    "permission-denied": "Bạn chưa có quyền thực hiện thao tác này. Hãy kiểm tra Firestore Rules.",
+    "unavailable": "Không thể kết nối Firebase. Hãy thử lại nhé."
+  };
 
-  try {
-    const q = query(
-      collection(db, "scores"),
-      orderBy("score", "desc"),
-      limit(10)
-    );
-
-    const snap = await getDocs(q);
-
-    host.innerHTML = "";
-
-    if (snap.empty) {
-      host.innerHTML =
-        "<p class='tiny'>Chưa có ai lọt vào bảng xếp hạng. Hãy là người đầu tiên nhaaa 🏆</p>";
-      return;
-    }
-
-    snap.forEach((doc, index) => {
-      const data = doc.data();
-
-      const item = document.createElement("div");
-      item.className = "rank-item";
-
-      const position = document.createElement("span");
-      position.className = "rank-number";
-
-      const medals = ["🥇", "🥈", "🥉"];
-
-      position.textContent = medals[index] || `#${index + 1}`;
-
-      const name = document.createElement("b");
-      name.className = "rank-name";
-      name.textContent = data.nickname;
-
-      const points = document.createElement("strong");
-      points.className = "rank-score";
-      points.textContent = `${data.score}/15`;
-
-      item.append(position, name, points);
-
-      host.append(item);
-    });
-
-  } catch (err) {
-    console.error(err);
-
-    host.innerHTML =
-      "<p class='tiny'>Chưa tải được bảng xếp hạng. Kiểm tra Firebase nha 💗</p>";
-  }
+  return messages[error?.code] || error?.message ||
+    "Đã xảy ra lỗi. Vui lòng thử lại.";
 }
 
-renderQuestion();
+$("#visitorLoginForm").addEventListener("submit", async event => {
+  event.preventDefault();
 
-// LETTER CARDS
-function makeLetterCard(data) {
-  const card = document.createElement("article");
-  card.className = "letter-card";
-
-  const tease = document.createElement("div");
-  tease.className = "letter-tease";
-
-  const sticker = document.createElement("div");
-  sticker.className = "letter-sticker";
-  sticker.textContent = data.sticker;
-
-  const name = document.createElement("b");
-  name.textContent = data.nickname;
-
-  const hint = document.createElement("p");
-  hint.className = "tiny";
-  hint.textContent = "Bấm để mở thiệp 💌";
-
-  tease.append(sticker, name, hint);
-
-  const body = document.createElement("div");
-  body.className = "letter-message";
-
-  const title = document.createElement("b");
-  title.textContent = `${data.nickname} ${data.sticker}`;
-
-  const message = document.createElement("p");
-  message.textContent = data.message;
-
-  const sign = document.createElement("span");
-  sign.className = "tiny";
-  sign.textContent = "A little love note for Nhiii ♡";
-
-  body.append(title, message, sign);
-
-  card.append(tease, body);
-
-  card.addEventListener("click", () => {
-    card.classList.toggle("open");
-  });
-
-  return card;
-}
-
-// Load public letters
-async function loadPublicLetters() {
-  const host = $("#publicLetters");
-
-  if (!initFirebase()) {
-    host.innerHTML =
-      "<p class='tiny'>Bảng lời chúc sẽ hiện thư sau khi Nhiii kết nối Firebase nhaaa 💌</p>";
-    return;
-  }
-
-  try {
-    const q = query(
-      collection(db, "letters"),
-      where("visibility", "==", "public"),
-      orderBy("createdAt", "desc"),
-      limit(100)
-    );
-
-    const snap = await getDocs(q);
-
-    host.innerHTML = "";
-
-    if (snap.empty) {
-      host.innerHTML =
-        "<p class='tiny'>Chưa có lời chúc công khai nào. Hãy là người đầu tiên gửi thư nèee 💗</p>";
-      return;
-    }
-
-    snap.forEach(doc => {
-      host.append(makeLetterCard(doc.data()));
-    });
-
-  } catch (err) {
-    console.error(err);
-
-    $("#publicStatus").textContent =
-      "Chưa tải được lời chúc. Nhiii kiểm tra Firebase nha.";
-  }
-}
-
-// Send letters
-$("#letterForm").addEventListener("submit", async e => {
-  e.preventDefault();
-
-  if (!initFirebase()) {
-    showToast("Website chưa kết nối Firebase nha 💗");
-    return;
-  }
-
-  const nickname = $("#nickname").value.trim();
-  const message = $("#message").value.trim();
-
-  if (!nickname || !message) {
-    showToast("Điền tên và lời nhắn trước nhaaa 💌");
-    return;
-  }
-
-  const visibility = document.querySelector(
-    'input[name="visibility"]:checked'
-  ).value;
-
-  const button = $("#letterForm button[type='submit']");
+  const email = $("#visitorLoginEmail").value.trim();
+  const password = $("#visitorLoginPassword").value;
+  const button = event.submitter;
 
   button.disabled = true;
+  $("#visitorAuthStatus").textContent = "Đang đăng nhập...";
 
   try {
-    await addDoc(collection(db, "letters"), {
-      nickname,
-      message,
-      sticker: $("#sticker").value,
-      visibility,
-      createdAt: serverTimestamp()
-    });
+    await signInWithEmailAndPassword(auth, email, password);
 
-    $("#letterForm").reset();
+    $("#visitorAuthStatus").textContent =
+      "Đăng nhập thành công! ♡";
 
-    $("#sentMessage").hidden = false;
-
-    showToast("YAYYY!! Chiếc thư đã được gửi đến Nhiii 💌");
-
-    if (visibility === "public") {
-      await loadPublicLetters();
-    }
-
-  } catch (err) {
-    console.error(err);
-
-    showToast("Chưa gửi được thư. Kiểm tra Firebase Rules nha 💗");
-
+    $("#visitorLoginForm").reset();
+  } catch (error) {
+    $("#visitorAuthStatus").textContent = friendlyError(error);
   } finally {
     button.disabled = false;
   }
 });
 
-loadPublicLetters();
+$("#visitorRegisterForm").addEventListener("submit", async event => {
+  event.preventDefault();
 
-// MUSIC BOX
-let audioCtx = null;
-let musicTimer = null;
-let musicOn = false;
-let noteIndex = 0;
+  const email = $("#visitorRegisterEmail").value.trim();
+  const password = $("#visitorRegisterPassword").value;
+  const button = event.submitter;
 
-const notes = [
-  261.63, 329.63, 392, 523.25,
-  392, 329.63, 293.66, 349.23,
-  440, 587.33, 440, 349.23
-];
+  button.disabled = true;
+  $("#visitorAuthStatus").textContent = "Đang tạo tài khoản...";
 
-function playNote(freq) {
-  if (!audioCtx) return;
+  try {
+    await createUserWithEmailAndPassword(auth, email, password);
 
-  const now = audioCtx.currentTime;
+    $("#visitorAuthStatus").textContent =
+      "Tạo tài khoản thành công! ♡";
 
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
-
-  osc.type = "sine";
-  osc.frequency.value = freq;
-
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(0.045, now + 0.03);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
-
-  osc.connect(gain);
-  gain.connect(audioCtx.destination);
-
-  osc.start(now);
-  osc.stop(now + 0.95);
-}
-
-$("#musicToggle").addEventListener("click", async () => {
-  if (!musicOn) {
-    audioCtx = audioCtx ||
-      new (window.AudioContext || window.webkitAudioContext)();
-
-    await audioCtx.resume();
-
-    musicOn = true;
-
-    $("#musicToggle").textContent = "♫ PAUSE MUSIC";
-    $("#musicToggle").setAttribute("aria-pressed", "true");
-
-    playNote(notes[noteIndex++ % notes.length]);
-
-    musicTimer = setInterval(() => {
-      playNote(notes[noteIndex++ % notes.length]);
-    }, 480);
-
-  } else {
-    musicOn = false;
-
-    clearInterval(musicTimer);
-
-    $("#musicToggle").textContent = "♫ PLAY MUSIC";
-    $("#musicToggle").setAttribute("aria-pressed", "false");
+    $("#visitorRegisterForm").reset();
+  } catch (error) {
+    $("#visitorAuthStatus").textContent = friendlyError(error);
+  } finally {
+    button.disabled = false;
   }
 });
+
+async function logoutCurrentUser() {
+  try {
+    await signOut(auth);
+  } catch (error) {
+    console.error(error);
+    alert(friendlyError(error));
+  }
+}
+
+$("#visitorLogoutBtn").addEventListener("click", logoutCurrentUser);
+
+onAuthStateChanged(auth, user => {
+  $("#visitorAuth").hidden = Boolean(user);
+  $("#visitorLoggedIn").hidden = !user;
+  $("#letterForm").hidden = !user;
+
+  $("#visitorEmail").textContent =
+    user?.email || "";
+
+  $("#visitorAuthStatus").textContent = "";
+});
+
+/* =========================
+   SEND LETTERS
+   ALL LETTERS ARE PUBLIC
+========================= */
+
+$("#letterForm").addEventListener("submit", async event => {
+  event.preventDefault();
+
+  if (!auth.currentUser) {
+    $("#letterStatus").textContent =
+      "Bạn cần đăng nhập để gửi thư nhé!";
+    return;
+  }
+
+  const nickname = $("#nickname").value.trim();
+  const message = $("#message").value.trim();
+  const sticker = $("#sticker").value;
+
+  if (!nickname || !message) {
+    $("#letterStatus").textContent =
+      "Bạn hãy điền đầy đủ thông tin nhé!";
+    return;
+  }
+
+  const submitButton =
+    $("#letterForm button[type='submit']");
+
+  submitButton.disabled = true;
+  $("#letterStatus").textContent = "Đang gửi lời chúc...";
+
+  try {
+    await addDoc(collection(db, "letters"), {
+      uid: auth.currentUser.uid,
+      nickname,
+      message,
+      sticker,
+      visibility: "public",
+      createdAt: serverTimestamp()
+    });
+
+    $("#letterStatus").textContent =
+      "Đã gửi lời chúc thành công! Cảm ơn bạn ♡";
+
+    $("#letterForm").reset();
+  } catch (error) {
+    console.error(error);
+
+    $("#letterStatus").textContent =
+      "Gửi chưa thành công: " + friendlyError(error);
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+
+/* =========================
+   BACKGROUND MUSIC
+========================= */
+
+function playNote(frequency, duration = 0.22) {
+  if (!audioContext) return;
+
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+
+  oscillator.type = "sine";
+  oscillator.frequency.value = frequency;
+
+  gain.gain.setValueAtTime(
+    0.0001,
+    audioContext.currentTime
+  );
+
+  gain.gain.exponentialRampToValueAtTime(
+    0.07,
+    audioContext.currentTime + 0.03
+  );
+
+  gain.gain.exponentialRampToValueAtTime(
+    0.0001,
+    audioContext.currentTime + duration
+  );
+
+  oscillator.connect(gain);
+  gain.connect(audioContext.destination);
+
+  oscillator.start();
+  oscillator.stop(audioContext.currentTime + duration);
+}
+
+function startMusic() {
+  const melody = [
+    523.25, 659.25, 783.99, 659.25,
+    587.33, 698.46, 880, 698.46,
+    659.25, 783.99, 987.77, 783.99,
+    698.46, 659.25, 587.33, 523.25
+  ];
+
+  let index = 0;
+
+  clearInterval(melodyTimer);
+
+  melodyTimer = setInterval(() => {
+    if (!musicOn) return;
+
+    playNote(melody[index], 0.25);
+    index = (index + 1) % melody.length;
+  }, 300);
+}
+
+async function toggleMusic() {
+  if (!audioContext) {
+    const AudioContextClass =
+      window.AudioContext || window.webkitAudioContext;
+
+    if (!AudioContextClass) return;
+
+    audioContext = new AudioContextClass();
+  }
+
+  if (audioContext.state === "suspended") {
+    await audioContext.resume();
+  }
+
+  musicOn = !musicOn;
+
+  if (musicOn) {
+    startMusic();
+    $("#musicToggle").textContent = "♫ Music: ON";
+  } else {
+    clearInterval(melodyTimer);
+    $("#musicToggle").textContent = "♫ Music: OFF";
+  }
+}
+
+$("#musicToggle").addEventListener("click", toggleMusic);
+
+/* =========================
+   RESTART
+========================= */
+
+$("#restartBtn").addEventListener("click", () => {
+  currentQuestion = 0;
+  score = 0;
+  selectedAnswer = null;
+
+  $("#quizResult").textContent = "";
+  $("#nextQuestion").style.display = "inline-block";
+
+  $(".cake-wrap").classList.remove("blown");
+  $("#wishMessage").textContent = "";
+
+  $("#gift").classList.remove("opened");
+
+  goTo("intro");
+});
+
+/* =========================
+   START
+========================= */
+
+goTo("intro");
